@@ -12,7 +12,19 @@
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<script>
+/* Modo leve (padrão Violino/Piano): automático em aparelho fraco, botão ⚡ ou ?lite=1 */
+window.LITE=(function(){try{
+  var q=new URLSearchParams(location.search).get('lite');
+  if(q==='1')return true; if(q==='0')return false;
+  var saved=localStorage.getItem('clarinetcraft-lite');
+  if(saved==='1')return true; if(saved==='0')return false;
+  return (navigator.deviceMemory&&navigator.deviceMemory<=2)||(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4);
+}catch(e){return false;}})();
+if(window.LITE)document.documentElement.classList.add('lite');
+</script>
 <style>
+  html.lite *,html.lite *::before,html.lite *::after{animation:none!important;transition:none!important;backdrop-filter:none!important;box-shadow:none!important;text-shadow:none!important;scroll-behavior:auto!important}
   :root{
     --bg:#0b0e12; --panel:#12171d; --panel2:#1a212a; --line:#2b3643;
     --gold:#b8c4d1; --amber:#8fd0ff; --brass:#5d7a99; --text:#e3e9f0; --muted:#8795a6;
@@ -169,6 +181,8 @@
   </div>
   <div class="group">
     <button id="installBtn" class="gold pwa-only" hidden aria-label="Instalar aplicativo">📲<span class="lbl"> Instalar</span></button>
+    <button id="liteBtn" title="Modo leve (celular fraco)" aria-label="Modo leve">⚡<span class="lbl"> Leve</span></button>
+    <button id="offlineBtn" title="Baixar as gravações do clarinete para tocar sem internet (cerca de 2,6 MB)">⬇ Baixar áudios para usar offline</button>
     <button id="adjBtn" title="Ajustes e exportação" aria-label="Ajustes">⚙<span class="lbl"> Ajustes</span></button>
     <button id="helpBtn" title="Como usar" aria-label="Como usar">❓<span class="lbl"> Ajuda</span></button>
   </div>
@@ -436,6 +450,12 @@
   }
 
   async function fetchAudio(file){
+    try{ // gravação já baixada pelo botão "Baixar áudios para usar offline"
+      if(SAMPLE_BASES[1] && 'caches' in window){
+        const hit = await caches.match(SAMPLE_BASES[1] + file + '.mp3');
+        if(hit) return await hit.arrayBuffer();
+      }
+    }catch(e){}
     for(const base of SAMPLE_BASES) for(const ext of SAMPLE_EXTS){
       try{
         const r = await fetch(base + file + '.' + ext);
@@ -505,10 +525,12 @@
       this.master.connect(comp); comp.connect(dest);
       this.bus = actx.createGain(); this.bus.gain.value = 1.2;
       const dry = actx.createGain(); dry.gain.value = 0.88;
-      const wet = actx.createGain(); wet.gain.value = 0.18;
-      const conv = actx.createConvolver(); conv.buffer = makeIR(actx);
       this.bus.connect(dry); dry.connect(this.master);
-      this.bus.connect(conv); conv.connect(wet); wet.connect(this.master);
+      if(!window.LITE){ // modo leve: sem reverberação (convolver é o efeito mais pesado)
+        const wet = actx.createGain(); wet.gain.value = 0.18;
+        const conv = actx.createConvolver(); conv.buffer = makeIR(actx);
+        this.bus.connect(conv); conv.connect(wet); wet.connect(this.master);
+      }
     }
     setVolume(v){ this.master.gain.value = v; }
     play(midi, when, dur, vib){
@@ -560,6 +582,82 @@
   }
   function prepareSamples(){ loadSamples(); }
 
+  /* ---------- áudios offline (padrão Piano) ---------- */
+  // Pré-baixa as 11 gravações do clarinete (~2,6 MiB) para o Cache Storage, no mesmo
+  // endereço que o app pede ao CDN. O cache é separado e o sw.js não o apaga nas
+  // atualizações. No APK as gravações já vão dentro do app (sem endereço de CDN) e
+  // o botão some.
+  const AUDIO_CACHE = 'clarinetcraft-audios-v1';
+  const VEXFLOW_URL = 'https://cdn.jsdelivr.net/npm/vexflow@4.2.5/build/cjs/vexflow.js';
+  function offlineUrls(){ return SAMPLE_BASES[1] ? SAMPLE_FILES.map(([, f]) => SAMPLE_BASES[1] + f + '.mp3') : []; }
+  function paintOfflineBtn(txt, disabled){
+    const b = $('offlineBtn'); if(!b) return;
+    b.disabled = !!disabled; b.textContent = txt;
+  }
+  async function offlineCount(){
+    if(!('caches' in window)) return -1;
+    try{
+      const cache = await caches.open(AUDIO_CACHE), urls = offlineUrls();
+      let n = 0; for(const u of urls){ if(await cache.match(u)) n++; }
+      return n;
+    }catch(e){ return -1; }
+  }
+  let _offlineBusy = false;
+  async function downloadAudiosOffline(){
+    if(_offlineBusy) return;
+    const urls = offlineUrls(), total = urls.length;
+    if(!total) return;
+    if(!('caches' in window)){
+      setStatus('Neste aparelho o cache offline não está disponível; carregando o clarinete…');
+      loadSamples(); return;
+    }
+    _offlineBusy = true;
+    let done = 0, ok = 0;
+    const show = () => paintOfflineBtn('Baixando áudios… ' + done + '/' + total, true);
+    show();
+    try{ if(navigator.storage && navigator.storage.persist) await navigator.storage.persist(); }catch(e){}
+    try{
+      const cache = await caches.open(AUDIO_CACHE);
+      // VexFlow junto: sem ele não há partitura offline (o sw.js já tenta guardar na instalação)
+      try{ if(!(await cache.match(VEXFLOW_URL))){ const r = await fetch(VEXFLOW_URL); if(r.ok) await cache.put(VEXFLOW_URL, r); } }catch(e){}
+      let i = 0;
+      const worker = async () => {
+        while(i < urls.length){
+          const u = urls[i++];
+          try{
+            if(await cache.match(u)) ok++;
+            else{
+              const r = await fetch(u);
+              if(r.ok){ await cache.put(u, r); ok++; }
+            }
+          }catch(e){}
+          done++; show();
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker()]); // 4 por vez: rápido sem pesar no celular fraco
+    }catch(e){ /* falha geral: cai no aviso abaixo, o app continua funcionando */ }
+    _offlineBusy = false;
+    if(ok === total){
+      paintOfflineBtn('✓ Áudios offline (' + ok + '/' + total + ')', false);
+      setStatus('Áudios baixados! O clarinete já toca sem internet ✓', true);
+      if(!rawSamples) loadSamples();
+    }else{
+      paintOfflineBtn('⚠ Áudios: ' + ok + '/' + total + ' — toque para tentar de novo', false);
+      setStatus('Não baixou tudo (' + ok + ' de ' + total + '). Confira a internet e toque no botão de novo.');
+    }
+  }
+  (function initOfflineBtn(){
+    const b = $('offlineBtn'); if(!b) return;
+    if(!offlineUrls().length){ b.hidden = true; return; } // APK: gravações já estão no app
+    b.addEventListener('click', downloadAudiosOffline);
+    offlineCount().then(n => {
+      const total = offlineUrls().length;
+      if(n === total) paintOfflineBtn('✓ Áudios offline (' + n + '/' + total + ')', false);
+      else if(n > 0) paintOfflineBtn('⬇ Baixar áudios para usar offline (' + n + '/' + total + ' já baixados)', false);
+    }).catch(() => {});
+  })();
+
+
   function previewNote(m, dur){
     const eng = getEngine();
     if(!eng) return;
@@ -591,8 +689,10 @@
     endTimer = setTimeout(() => { if(playing){ stop(); } }, ((stopAt - startStep) * ss + 0.6) * 1000);
     cancelAnimationFrame(raf); tick();
   }
+  let _liteFrame = 0;
   function tick(){
     if(!playing) return;
+    if(window.LITE && (++_liteFrame % 2)){ raf = requestAnimationFrame(tick); return; } // ~30 quadros/s no modo leve
     const s = startStep + Math.max(0, ctx.currentTime - startedAt) / stepSec();
     posStep = Math.min(s, steps());
     movePlayhead(posStep);
@@ -1643,6 +1743,13 @@
     buildScore, makePdf, steps, renderBuffer, ClarinetEngine, loadSamples, getNotes: () => notes
   };
 })();
+</script>
+
+<script>
+/* Modo leve: botão ⚡ guarda a escolha e reinicia */
+(function(){var b=document.getElementById('liteBtn');if(!b)return;
+  b.style.opacity=window.LITE?'1':'0.45'; b.title=window.LITE?'Modo leve ligado — tocar para desligar':'Modo leve desligado — tocar para ligar';
+  b.onclick=function(){try{localStorage.setItem('clarinetcraft-lite',window.LITE?'0':'1');}catch(e){} location.reload();};})();
 </script>
 </body>
 </html>

@@ -35,3 +35,7 @@ Gravações de clarinete: biblioteca tonejs-instruments (N. P. Brosowsky), licen
 É exigida atribuição: mantenha este crédito. As fontes originais das amostras estão no arquivo
 `sample-source-info.txt` do repositório da biblioteca.
 Partitura renderizada com [VexFlow](https://github.com/0xfe/vexflow) (carregado via CDN).
+
+## Modo leve e áudios offline
+- **Modo leve ⚡**: liga sozinho em celular fraco (memória ≤ 2 GB ou ≤ 4 núcleos), pelo botão ⚡ na barra de ferramentas ou com `?lite=1` no endereço (`?lite=0` desliga naquela visita). Desliga animações/transições/sombras, tira a reverberação (convolver) e move a linha de reprodução a ~30 quadros/s. Atenção: exportar WAV com o modo leve ligado gera o arquivo sem reverberação.
+- **Botão "⬇ Baixar áudios para usar offline"**: pré-baixa as 11 gravações do clarinete (cerca de 2,6 MB) mais o VexFlow e guarda no Cache Storage, num cache separado que não é apagado quando o app atualiza. Mostra progresso (`7/11`), pula o que já baixou e, se faltar algum arquivo, mostra `⚠ Áudios: 9/11` para tocar de novo. No APK o botão não aparece, porque as gravações já vão dentro do app.
